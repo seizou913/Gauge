@@ -57,7 +57,7 @@ tr.ng td{color:var(--bad)}
 </head>
 <body>
 <div class="wrap">
-<h1>デジタル数値ウォッチ</h1>
+<h1>デジタル数値ウォッチ <small style="font-size:12px;color:var(--muted)">v2</small></h1>
 <div class="grid">
 
 <section class="panel">
@@ -68,11 +68,11 @@ tr.ng td{color:var(--bad)}
     </div>
     <span id="srcPill" class="pill">デモ映像</span>
   </div>
-  <div class="viewer"><canvas id="view" width="960" height="540" aria-label="映像。範囲指定中はタップで四隅を指定"></canvas></div>
+  <div class="viewer"><canvas id="view" width="960" height="540" aria-label="映像。範囲指定中は指でなぞって数字を囲む"></canvas></div>
   <div id="msg" class="msg" hidden></div>
   <div class="row">
     <button id="calBtn" class="primary">読取り範囲を指定（再校正）</button>
-    <button id="undoBtn" hidden>1点戻す</button>
+    
     <label class="row" id="zoomWrap" hidden>ズーム <input id="zoom" type="range"></label>
   </div>
 
@@ -92,7 +92,7 @@ tr.ng td{color:var(--bad)}
       <label class="field"><span>表示の種類</span><select id="polarity"><option value="dark">液晶（明るい地に暗い数字）</option><option value="light">LED・発光（暗い地に明るい数字）</option></select></label>
       <label class="field"><span>点灯判定のしきい値</span><input id="th" type="range" min="25" max="80"><output id="thOut"></output></label>
       <label class="field"><span>1文字の幅</span><input id="wr" type="range" min="50" max="95"><output id="wrOut"></output></label>
-      <p class="note">範囲指定は、左端の桁の左上 → 右端の桁の右上 → 右下 → 左下の順にタップします。数字「8」の外枠に合わせ、斜体の表示は傾きに沿って指定します。左側が消灯している桁も範囲に含めてください。指定後は点をドラッグして微調整できます。確認画面の枠が各セグメントに重なるように「1文字の幅」を合わせます。</p>
+      <p class="note">範囲指定は、左端の桁の左上から右端の桁の右下まで指でなぞります。その後、四隅の丸をドラッグして数字「8」の外枠に合わせます（傾きや斜体にも合わせられます）。左側が消灯している桁も、桁数に数える場合は範囲に含めてください。確認画面の枠が各セグメントに重なるように「1文字の幅」を合わせます。</p>
     </div>
   </details>
 </section>
@@ -132,8 +132,9 @@ const view=$("view"),vctx=view.getContext("2d");
 const frame=document.createElement("canvas"),fctx=frame.getContext("2d",{willReadFrequently:true});
 const store={get(k,d){try{const v=localStorage.getItem("dr_"+k);return v===null?d:JSON.parse(v)}catch(e){return d}},
  set(k,v){try{localStorage.setItem("dr_"+k,JSON.stringify(v));return true}catch(e){return false}}};
-const cfg=Object.assign({nInt:4,nDec:3,sign:false,unit:"",polarity:"dark",th:50,wr:72,intv:10,intvUnit:"1"},store.get("cfg",{}));
-let liveCal=store.get("cal",[]), calPts=null, drag=-1;
+const cfg=Object.assign({nInt:4,nDec:3,sign:false,unit:"",polarity:"dark",th:32,wr:72,intv:10,intvUnit:"1"},store.get("cfg",{}));
+if(cfg.ver!==2){cfg.th=32;cfg.ver=2}
+let liveCal=store.get("cal2",[]), calPts=null, drag=-1, boxStart=null;
 let src="demo",video=null,stream=null,img=null,camToken=0;
 let log=store.get("log",[]),running=false,nextAt=0,wake=null;
 let history=[],current=null,analysis=null;
@@ -197,52 +198,69 @@ function mapper(q){
 }
 
 /* ---------- recognition ---------- */
-const CW=40,CH=72;
+const CW=40,CH=72,PX=8,PY=4;
 const BOX=[ /* u0,u1,v0,v1,orientation */
  [.30,.70,0,.17,"h"],[.74,1,.17,.38,"v"],[.74,1,.62,.83,"v"],[.30,.70,.83,1,"h"],[0,.26,.62,.83,"v"],[0,.26,.17,.38,"v"],[.30,.70,.42,.58,"h"]];
 function rectify(){
   const q=quad();if(!q||!frame.width)return null;
   const map=mapper(q.map(p=>({x:p.x*frame.width,y:p.y*frame.height})));if(!map)return null;
-  const n=cells(),r=cfg.wr/100,total=(n-1)+r,W=Math.round(CW/r*total);
+  const n=cells(),r=cfg.wr/100,total=(n-1)+r,W=Math.round(CW/r*total),SW=W+2*PX,SH=CH+2*PY;
   const data=fctx.getImageData(0,0,frame.width,frame.height).data;
-  const ink=new Float32Array(W*CH),out=new ImageData(W,CH),light=cfg.polarity==="light";
-  for(let y=0;y<CH;y++)for(let x=0;x<W;x++){
-    const [sx,sy]=map((x+.5)/W,(y+.5)/CH);
+  const ink=new Float32Array(SW*SH),out=new ImageData(W,CH),light=cfg.polarity==="light";
+  for(let y=0;y<SH;y++)for(let x=0;x<SW;x++){
+    const [sx,sy]=map((x-PX+.5)/W,(y-PY+.5)/CH);
     const fx=Math.max(0,Math.min(frame.width-1.001,sx-.5)),fy=Math.max(0,Math.min(frame.height-1.001,sy-.5));
-    const ix=fx|0,iy=fy|0,ax=fx-ix,ay=fy-iy,i=(iy*frame.width+ix)*4,j=i+frame.width*4,o=(y*W+x)*4;
+    const ix=fx|0,iy=fy|0,ax=fx-ix,ay=fy-iy,i=(iy*frame.width+ix)*4,j=i+frame.width*4;
     const c=[0,1,2].map(k=>(data[i+k]*(1-ax)+data[i+4+k]*ax)*(1-ay)+(data[j+k]*(1-ax)+data[j+4+k]*ax)*ay);
-    ink[y*W+x]=light?Math.max(c[0],c[1],c[2]):255-(.299*c[0]+.587*c[1]+.114*c[2]);
-    out.data.set([c[0],c[1],c[2],255],o);
+    ink[y*SW+x]=light?Math.max(c[0],c[1],c[2]):.299*c[0]+.587*c[1]+.114*c[2];
+    if(x>=PX&&x<PX+W&&y>=PY&&y<PY+CH)out.data.set([c[0],c[1],c[2],255],((y-PY)*W+x-PX)*4);
   }
-  return {ink,out,W,n,pitch:W/total};
+  /* LCD: correct uneven lighting by comparing each pixel with the nearby background brightness */
+  if(!light){
+    const bgCol=new Float32Array(SW);
+    for(let x=0;x<SW;x+=4){const a=[];for(let u=Math.max(0,x-30);u<Math.min(SW,x+31);u+=3)for(let y=0;y<SH;y+=3)a.push(ink[y*SW+u]);
+      a.sort((p,q)=>p-q);bgCol.fill(a[Math.floor(a.length*.85)],x,x+4)}
+    const sm=bgCol.map((_,x)=>{let t=0,k=0;for(let u=x-8;u<=x+8;u++)if(u>=0&&u<SW){t+=bgCol[u];k++}return t/k});
+    for(let y=0;y<SH;y++)for(let x=0;x<SW;x++)ink[y*SW+x]=Math.max(0,1-ink[y*SW+x]/Math.max(1,sm[x]))*255;
+  }
+  return {ink,out,W,SW,n,pitch:W/total};
 }
 function recognize(){
   const R=rectify();if(!R)return null;
-  const {ink,W,n,pitch}=R;
-  const sorted=Array.from(ink).sort((a,b)=>a-b);
-  const onLevel=sorted[Math.floor(sorted.length*.99)];
+  const {ink,SW,n,pitch}=R;
+  const pct=(a,p)=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length*p)]};
+  const all=Array.from(ink),low=pct(all,.03),globalOn=all[Math.floor(all.length*.98)];
   const th=cfg.th/100;let text="",margin=1;const marks=[];
-  for(let c=0;c<n;c++){
-    const left=c*pitch;
-    const px=(u,v)=>ink[Math.min(CH-1,Math.floor(v*CH))*W+Math.min(W-1,Math.floor(left+u*CW))];
+  const readCell=(c,dx,dy)=>{
+    const left=c*pitch+dx;
+    const px=(u,v)=>ink[Math.max(0,Math.min(CH+2*PY-1,Math.floor(v*CH+dy)+PY))*SW+Math.max(0,Math.min(SW-1,Math.floor(left+u*CW)+PX))];
+    const own=[];for(let u=0;u<1;u+=.05)for(let v=0;v<1;v+=.025)own.push(px(u,v));
+    const onLevel=Math.max(pct(own,.95),globalOn*.6);
     /* background of this digit: the two holes of "8", which never light */
     const bgs=[];for(const vc of [.29,.71])for(let u=.38;u<=.62;u+=.04)for(let v=vc-.07;v<=vc+.07;v+=.025)bgs.push(px(u,v));
-    bgs.sort((a,b)=>a-b);const bg=bgs[bgs.length>>1];
-    const contrast=onLevel-bg;let pat="";
+    const bg=pct(bgs,.5),contrast=onLevel-bg,lit=contrast>25;
+    let pat="",m=1,fit=0;const mk=[];
     for(const [u0,u1,v0,v1,o] of BOX){
       const lines=[];
       if(o==="h")for(let v=v0+.012;v<v1;v+=1/CH){let s=0,k=0;for(let u=u0;u<=u1;u+=1/CW){s+=px(u,v);k++}lines.push(s/k)}
       else for(let u=u0+.012;u<u1;u+=1/CW){let s=0,k=0;for(let v=v0;v<=v1;v+=1/CH){s+=px(u,v);k++}lines.push(s/k)}
       lines.sort((a,b)=>b-a);
       const level=(lines[0]+lines[1]+lines[2])/3;
-      const s=contrast>35?(level-bg)/contrast:0;
+      const s=lit?(level-bg)/contrast:0;
       const on=s>th;pat+=on?"1":"0";
-      if(contrast>35)margin=Math.min(margin,Math.abs(s-th));
-      marks.push({x:left+u0*CW,y:v0*CH,w:(u1-u0)*CW,h:(v1-v0)*CH,on});
+      if(lit){m=Math.min(m,Math.abs(s-th));fit+=level-bg}
+      mk.push({x:left+u0*CW,y:v0*CH+dy,w:(u1-u0)*CW,h:(v1-v0)*CH,on});
     }
-    text+=SEG[pat]??"?";
+    return {ch:SEG[pat]??"?",m,mk,fit:fit-(Math.abs(dx)+Math.abs(dy))*.5};
+  };
+  for(let c=0;c<n;c++){
+    /* absorb small placement errors: use the offset where the segments line up best */
+    const centre=readCell(c,0,0);
+    if(centre.ch===" "){text+=" ";marks.push(...centre.mk);continue}
+    let best=null;for(let dx=-6;dx<=6;dx+=2)for(let dy=-3;dy<=3;dy+=1.5){const r=readCell(c,dx,dy);if(!best||r.fit>best.fit)best=r}
+    text+=best.ch;margin=Math.min(margin,best.m);marks.push(...best.mk);
   }
-  return Object.assign(parse(text),{text,margin,R,marks,low:sorted[Math.floor(sorted.length*.03)],onLevel});
+  return Object.assign(parse(text),{text,margin,R,marks,low,onLevel:globalOn});
 }
 function parse(text){
   const nd=cfg.nInt+cfg.nDec;
@@ -306,31 +324,43 @@ function drawView(){
   }
 }
 function say(t,err){const m=$("msg");m.textContent=t||"";m.hidden=!t;m.className="msg"+(err?" err":"")}
-const CORNER=["左端の桁の左上","右端の桁の右上","右端の桁の右下","左端の桁の左下"];
+const HOW="数字の左上から右下まで、指でなぞって枠で囲んでください";
 function startCal(){
   if(src==="demo"){say("デモは範囲指定済みです。カメラか画像に切り替えて指定してください。");return}
-  stopRec();calPts=[];liveCal=[];resetReading();$("undoBtn").hidden=false;say(`① ${CORNER[0]}をタップ`);
+  stopRec();calPts=[];liveCal=[];boxStart=null;resetReading();say(HOW);
 }
 $("calBtn").onclick=startCal;
-$("undoBtn").onclick=()=>{if(calPts&&calPts.length){calPts.pop();say(`${"①②③④"[calPts.length]} ${CORNER[calPts.length]}をタップ`)}};
 const pos=e=>{const r=view.getBoundingClientRect(),c=v=>Math.max(0,Math.min(1,v));return{x:c((e.clientX-r.left)/r.width),y:c((e.clientY-r.top)/r.height)}};
+const boxOf=(a,b)=>{const x0=Math.min(a.x,b.x),x1=Math.max(a.x,b.x),y0=Math.min(a.y,b.y),y1=Math.max(a.y,b.y);return[{x:x0,y:y0},{x:x1,y:y0},{x:x1,y:y1},{x:x0,y:y1}]};
+/* corners must stay a convex clockwise shape that is not flattened */
+function goodQuad(q){
+  const r=view.getBoundingClientRect(),p=q.map(a=>[a.x*r.width,a.y*r.height]);
+  for(let i=0;i<4;i++){const a=p[i],b=p[(i+1)%4],c=p[(i+2)%4];if((b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0])<=0)return false}
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),h=Math.min(d(p[0],p[3]),d(p[1],p[2])),w=Math.max(d(p[0],p[1]),d(p[3],p[2]));
+  return h>=14&&h>=w/cells()*.7;
+}
 view.addEventListener("pointerdown",e=>{
   if(src==="demo")return;const p=pos(e);
-  if(calPts){calPts.push(p);
-    if(calPts.length<4){say(`${"①②③④"[calPts.length]} ${CORNER[calPts.length]}をタップ`);return}
-    if(!mapper(calPts)){calPts=[];say("点が重なっています。左上からやり直してください。",true);return}
-    liveCal=calPts;calPts=null;store.set("cal",liveCal);$("undoBtn").hidden=true;say("範囲を指定しました。点はドラッグで微調整できます。");resetReading();return}
+  if(calPts){boxStart=p;calPts=[];view.setPointerCapture(e.pointerId);return}
   if(liveCal.length===4){const r=view.getBoundingClientRect();
     const d=liveCal.map(q=>Math.hypot((q.x-p.x)*r.width,(q.y-p.y)*r.height)),i=d.indexOf(Math.min(...d));
     if(d[i]<36){stopRec();drag=i;view.setPointerCapture(e.pointerId)}}
 });
-view.addEventListener("pointermove",e=>{if(drag>=0){liveCal[drag]=pos(e);history=[]}});
-const endDrag=()=>{if(drag>=0){drag=-1;store.set("cal",liveCal)}};
-view.addEventListener("pointerup",endDrag);view.addEventListener("pointercancel",endDrag);
+view.addEventListener("pointermove",e=>{
+  if(boxStart){calPts=boxOf(boxStart,pos(e));return}
+  if(drag>=0){const next=liveCal.slice();next[drag]=pos(e);if(goodQuad(next)){liveCal=next;history=[]}}
+});
+view.addEventListener("pointerup",e=>{
+  if(boxStart){const q=boxOf(boxStart,pos(e));boxStart=null;
+    if(!goodQuad(q)){calPts=[];say("枠の高さが足りないか、小さすぎます。"+HOW+"。",true);return}
+    liveCal=q;calPts=null;store.set("cal2",q);resetReading();say("範囲を指定しました。四隅の丸をドラッグして、数字の外側ぎりぎりに合わせてください。");return}
+  if(drag>=0){drag=-1;store.set("cal2",liveCal)}
+});
+view.addEventListener("pointercancel",()=>{if(boxStart){boxStart=null;calPts=[]}drag=-1});
 
 /* ---------- sources ---------- */
 function setSrc(s){
-  src=s;calPts=null;$("undoBtn").hidden=true;
+  src=s;calPts=null;boxStart=null;
   [["srcCam","cam"],["srcImg","img"],["srcDemo","demo"]].forEach(([id,k])=>$(id).classList.toggle("on",k===s));
   $("srcPill").textContent={cam:"カメラ稼働",img:"静止画像",demo:"デモ映像",off:"カメラ停止中"}[s];
   $("srcPill").className="pill"+(s==="cam"?" ok":"");resetReading();say("");
