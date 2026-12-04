@@ -57,7 +57,7 @@ tr.ng td{color:var(--bad)}
 </head>
 <body>
 <div class="wrap">
-<h1>デジタル数値ウォッチ <small style="font-size:12px;color:var(--muted)">v2</small></h1>
+<h1>デジタル数値ウォッチ <small style="font-size:12px;color:var(--muted)">v3</small></h1>
 <div class="grid">
 
 <section class="panel">
@@ -71,7 +71,9 @@ tr.ng td{color:var(--bad)}
   <div class="viewer"><canvas id="view" width="960" height="540" aria-label="映像。範囲指定中は指でなぞって数字を囲む"></canvas></div>
   <div id="msg" class="msg" hidden></div>
   <div class="row">
-    <button id="calBtn" class="primary">読取り範囲を指定（再校正）</button>
+    <label class="row">今の表示値 <input id="known" inputmode="decimal" size="9" placeholder="例 0.388"></label>
+    <button id="autoBtn" class="primary">自動で合わせる（大まかに囲む）</button>
+    <button id="calBtn">手動で枠指定</button>
     
     <label class="row" id="zoomWrap" hidden>ズーム <input id="zoom" type="range"></label>
   </div>
@@ -92,7 +94,7 @@ tr.ng td{color:var(--bad)}
       <label class="field"><span>表示の種類</span><select id="polarity"><option value="dark">液晶（明るい地に暗い数字）</option><option value="light">LED・発光（暗い地に明るい数字）</option></select></label>
       <label class="field"><span>点灯判定のしきい値</span><input id="th" type="range" min="25" max="80"><output id="thOut"></output></label>
       <label class="field"><span>1文字の幅</span><input id="wr" type="range" min="50" max="95"><output id="wrOut"></output></label>
-      <p class="note">範囲指定は、左端の桁の左上から右端の桁の右下まで指でなぞります。その後、四隅の丸をドラッグして数字「8」の外枠に合わせます（傾きや斜体にも合わせられます）。左側が消灯している桁も、桁数に数える場合は範囲に含めてください。確認画面の枠が各セグメントに重なるように「1文字の幅」を合わせます。</p>
+      <p class="note">「自動で合わせる」は数字を大まかに囲むだけで位置を決めます。うまくいかない場合は「手動で枠指定」を使います。手動の範囲指定は、左端の桁の左上から右端の桁の右下まで指でなぞります。その後、四隅の丸をドラッグして数字「8」の外枠に合わせます（傾きや斜体にも合わせられます）。左側が消灯している桁も、桁数に数える場合は範囲に含めてください。確認画面の枠が各セグメントに重なるように「1文字の幅」を合わせます。</p>
     </div>
   </details>
 </section>
@@ -199,13 +201,14 @@ function mapper(q){
 
 /* ---------- recognition ---------- */
 const CW=40,CH=72,PX=8,PY=4;
+let snap=null,quick=null; /* used only during automatic fitting */
 const BOX=[ /* u0,u1,v0,v1,orientation */
  [.30,.70,0,.17,"h"],[.74,1,.17,.38,"v"],[.74,1,.62,.83,"v"],[.30,.70,.83,1,"h"],[0,.26,.62,.83,"v"],[0,.26,.17,.38,"v"],[.30,.70,.42,.58,"h"]];
 function rectify(){
   const q=quad();if(!q||!frame.width)return null;
   const map=mapper(q.map(p=>({x:p.x*frame.width,y:p.y*frame.height})));if(!map)return null;
   const n=cells(),r=cfg.wr/100,total=(n-1)+r,W=Math.round(CW/r*total),SW=W+2*PX,SH=CH+2*PY;
-  const data=fctx.getImageData(0,0,frame.width,frame.height).data;
+  const data=snap||fctx.getImageData(0,0,frame.width,frame.height).data;
   const ink=new Float32Array(SW*SH),out=new ImageData(W,CH),light=cfg.polarity==="light";
   for(let y=0;y<SH;y++)for(let x=0;x<SW;x++){
     const [sx,sy]=map((x-PX+.5)/W,(y-PY+.5)/CH);
@@ -219,7 +222,7 @@ function rectify(){
   if(!light){
     const bgCol=new Float32Array(SW);
     for(let x=0;x<SW;x+=4){const a=[];for(let u=Math.max(0,x-30);u<Math.min(SW,x+31);u+=3)for(let y=0;y<SH;y+=3)a.push(ink[y*SW+u]);
-      a.sort((p,q)=>p-q);bgCol.fill(a[Math.floor(a.length*.85)],x,x+4)}
+      bgCol.fill(Float32Array.from(a).sort()[Math.floor(a.length*.85)],x,x+4)}
     const sm=bgCol.map((_,x)=>{let t=0,k=0;for(let u=x-8;u<=x+8;u++)if(u>=0&&u<SW){t+=bgCol[u];k++}return t/k});
     for(let y=0;y<SH;y++)for(let x=0;x<SW;x++)ink[y*SW+x]=Math.max(0,1-ink[y*SW+x]/Math.max(1,sm[x]))*255;
   }
@@ -228,9 +231,9 @@ function rectify(){
 function recognize(){
   const R=rectify();if(!R)return null;
   const {ink,SW,n,pitch}=R;
-  const pct=(a,p)=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length*p)]};
-  const all=Array.from(ink),low=pct(all,.03),globalOn=all[Math.floor(all.length*.98)];
-  const th=cfg.th/100;let text="",margin=1;const marks=[];
+  const pct=(a,p)=>{const t=Float32Array.from(a).sort();return t[Math.floor(t.length*p)]};
+  const all=Array.from(ink),low=pct(all,.03),globalOn=pct(all,.98);
+  const th=cfg.th/100;let text="",margin=1,fitSum=0,fitN=0;const marks=[];
   const readCell=(c,dx,dy)=>{
     const left=c*pitch+dx;
     const px=(u,v)=>ink[Math.max(0,Math.min(CH+2*PY-1,Math.floor(v*CH+dy)+PY))*SW+Math.max(0,Math.min(SW-1,Math.floor(left+u*CW)+PX))];
@@ -256,11 +259,12 @@ function recognize(){
   for(let c=0;c<n;c++){
     /* absorb small placement errors: use the offset where the segments line up best */
     const centre=readCell(c,0,0);
-    if(centre.ch===" "){text+=" ";marks.push(...centre.mk);continue}
-    let best=null;for(let dx=-6;dx<=6;dx+=2)for(let dy=-3;dy<=3;dy+=1.5){const r=readCell(c,dx,dy);if(!best||r.fit>best.fit)best=r}
-    text+=best.ch;margin=Math.min(margin,best.m);marks.push(...best.mk);
+    if(centre.ch===" "){text+=" ";marks.push(...centre.mk);if(quick&&!quick.ok(text))return null;continue}
+    let best=null;for(const dx of quick?[-4,0,4]:[-6,-4,-2,0,2,4,6])for(const dy of quick?[0]:[-3,-1.5,0,1.5,3]){const r=readCell(c,dx,dy);if(!best||r.fit>best.fit)best=r}
+    if(quick&&!quick.ok(text+best.ch))return null;
+    text+=best.ch;margin=Math.min(margin,best.m);fitSum+=best.fit/Math.max(1,best.mk.filter(k=>k.on).length);fitN++;marks.push(...best.mk);
   }
-  return Object.assign(parse(text),{text,margin,R,marks,low,onLevel:globalOn});
+  return Object.assign(parse(text),{text,margin,R,marks,low,onLevel:globalOn,fit:fitSum/Math.max(1,fitN)/Math.max(1,globalOn-low)});
 }
 function parse(text){
   const nd=cfg.nInt+cfg.nDec;
@@ -324,12 +328,106 @@ function drawView(){
   }
 }
 function say(t,err){const m=$("msg");m.textContent=t||"";m.hidden=!t;m.className="msg"+(err?" err":"")}
-const HOW="数字の左上から右下まで、指でなぞって枠で囲んでください";
-function startCal(){
-  if(src==="demo"){say("デモは範囲指定済みです。カメラか画像に切り替えて指定してください。");return}
-  stopRec();calPts=[];liveCal=[];boxStart=null;resetReading();say(HOW);
+/* ---------- automatic fitting from a rough box ---------- */
+let autoMode=false,busy=false;
+function findInk(box){
+  const bx=box[0].x*frame.width,by=box[0].y*frame.height,bw=(box[1].x-box[0].x)*frame.width,bh=(box[2].y-box[0].y)*frame.height;
+  const k=Math.min(2,420/bw),W=Math.round(bw*k),H=Math.round(bh*k);if(W<40||H<20)return null;
+  const c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d",{willReadFrequently:true});
+  g.drawImage(frame,bx,by,bw,bh,0,0,W,H);const d=g.getImageData(0,0,W,H).data,light=cfg.polarity==="light";
+  const L=new Float32Array(W*H),I=new Float64Array((W+1)*(H+1));
+  for(let y=0;y<H;y++){let row=0;for(let x=0;x<W;x++){const i=(y*W+x)*4,v=light?Math.max(d[i],d[i+1],d[i+2]):255-(.299*d[i]+.587*d[i+1]+.114*d[i+2]);L[y*W+x]=v;row+=v;I[(y+1)*(W+1)+x+1]=I[y*(W+1)+x+1]+row}}
+  const rad=Math.max(12,Math.round(H*.3)),diff=new Float32Array(W*H);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const a=Math.max(0,x-rad),b=Math.min(W,x+rad),t=Math.max(0,y-rad),u=Math.min(H,y+rad);
+    diff[y*W+x]=L[y*W+x]-(I[u*(W+1)+b]-I[t*(W+1)+b]-I[u*(W+1)+a]+I[t*(W+1)+a])/((b-a)*(u-t))}
+  const top=Array.from(diff).sort((a,b)=>a-b)[Math.floor(W*H*.98)];
+  const sets=[];
+  for(const f of [.45,.3,.6]){
+    const th=Math.max(8,top*f),seen=new Uint8Array(W*H),pts=[];
+    for(let s0=0;s0<W*H;s0++){if(seen[s0]||diff[s0]<th)continue;const st=[s0],comp=[];seen[s0]=1;let edge=false,x0=W,x1=0,y0=H,y1=0;
+      while(st.length){const q=st.pop(),x=q%W,y=q/W|0;comp.push([x,y]);x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);if(!x||!y||x===W-1||y===H-1)edge=true;
+        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy,m=ny*W+nx;if(nx>=0&&ny>=0&&nx<W&&ny<H&&!seen[m]&&diff[m]>=th){seen[m]=1;st.push(m)}}}
+      if(!edge&&comp.length>=12&&x1-x0<W*.85)pts.push(...comp)}
+    if(pts.length>60)sets.push(pts);
+  }
+  return {sets,k,bx,by,W,H};
 }
-$("calBtn").onclick=startCal;
+function layout(pts,W,H){
+  const sharp=vals=>{const h=new Map();for(const v of vals){const b=Math.round(v/2);h.set(b,(h.get(b)||0)+1)}let s=0;h.forEach(n=>s+=n*n);return s};
+  const step=Math.max(1,pts.length/2500|0),sub=pts.filter((_,i)=>i%step===0);
+  let a=0,sh=0,best=0;
+  for(let d=-12;d<=12;d++){const t=d*Math.PI/180,v=sharp(sub.map(([x,y])=>y*Math.cos(t)-x*Math.sin(t)));if(v>best){best=v;a=t}}
+  best=0;const ca=Math.cos(a),sa=Math.sin(a);
+  for(let m=-.25;m<=.25;m+=.02){const v=sharp(sub.map(([x,y])=>{const u=x*ca+y*sa,w=y*ca-x*sa;return u+m*w}));if(v>best){best=v;sh=m}}
+  const P=pts.map(([x,y])=>{const u=x*ca+y*sa,w=y*ca-x*sa;return[u+sh*w,w]});
+  const runs=(vals,gap)=>{const s=[...vals].sort((p,q)=>p[0]-q[0]),out=[];for(const p of s){const r=out[out.length-1];if(r&&p[0]-r.b<=gap){r.b=p[0];r.p.push(p[1])}else out.push({a:p[0],b:p[0],p:[p[1]]})}return out};
+  const bands=runs(P.map(p=>[p[1],p]),H*.045).sort((p,q)=>q.p.length-p.p.length);if(!bands.length)return null;
+  const band=bands[0],T=band.a,B=band.b,h=B-T;if(h<14)return null;
+  const cols=runs(band.p.map(p=>[p[0],p]),Math.max(1.5,h*.03)).filter(r=>{const ys=r.p.map(p=>p[1]);return Math.max(...ys)-Math.min(...ys)>h*.3});
+  if(!cols.length)return null;
+  const groups=[];for(const r of cols){const g=groups[groups.length-1];if(g&&r.a-g.b<h*.9){g.b=r.b;g.n+=r.p.length}else groups.push({a:r.a,b:r.b,n:r.p.length})}
+  const g=groups.sort((p,q)=>q.n-p.n)[0];
+  const back=(U,w)=>{const u=U-sh*w;return[u*ca-w*sa,u*sa+w*ca]};
+  return {T,B,L:g.a,R:g.b+1,h,back};
+}
+const tick=()=>new Promise(r=>setTimeout(r,0));
+async function autoFit(box,known){
+  const f=findInk(box);if(!f)return null;
+  const old={cal:liveCal,wr:cfg.wr,th:cfg.th};
+  const want=known===""?null:Number(known),found=[];let rough=null;
+  /* stop reading a candidate as soon as one digit cannot match */
+  let target=null;
+  if(want!==null){const [i,d=""]=known.replace("-","").split(".");const t=(i+d).padStart(cfg.nInt+cfg.nDec," ");target=cfg.sign?(known[0]==="-"?"-":" ")+t:t}
+  const ok=text=>{const i=text.length-1,ch=text[i];if(ch==="?")return false;return !target||ch===target[i]};
+  const evalOne=(l,c,full)=>{
+    quick=full?null:{ok};
+    const n=cells(),p=c.p*l.h,right=l.R+c.dr*l.h,left=right-(n-1+c.wr/100)*p,T=l.T+c.dt*l.h,B=l.B+c.db*l.h;
+    const q=[[left,T],[right,T],[right,B],[left,B]].map(([u,w])=>{const [x,y]=l.back(u,w);return{x:(x/f.k+f.bx)/frame.width,y:(y/f.k+f.by)/frame.height}});
+    liveCal=q;cfg.wr=c.wr;cfg.th=c.th;const r=recognize();quick=null;if(!r||r.value===null)return null;
+    if(want!==null&&r.value!==want)return null;
+    const first=r.text.search(/[^ ]/),start=left+first*p,off=(l.L-start)/p;
+    if(off<-.18||off>(r.text[first]==="1"?c.wr/100:.25))return null;
+    return {q,c,str:r.str,score:r.fit+r.margin*.6-Math.abs(off-(r.text[first]==="1"?c.wr/100*.75:0))*.2};
+  };
+  for(const pts of f.sets){
+    const l=layout(pts,f.W,f.H);if(!l)continue;rough=rough||l;const first=[];
+    for(let p=.45;p<=.96;p+=.025){for(const wr of [62,68,74,80,86])for(const th of [32,45]){const r=evalOne(l,{p,wr,th,dt:0,db:0,dr:0});if(r)first.push(r)}await tick()}
+    /* nothing yet: try shifted edges on a coarser grid */
+    if(!first.length)for(let p=.47;p<=.95;p+=.04){for(const wr of [66,76])for(const dt of [-.05,0,.05])for(const db of [-.05,0,.05])for(const dr of [-.04,.04]){const r=evalOne(l,{p,wr,th:32,dt,db,dr});if(r)first.push(r)}await tick()}
+    first.sort((a,b)=>b.score-a.score);
+    for(const s of first.slice(0,3)){for(const dt of [-.03,0,.03])for(const db of [-.03,0,.03])for(const dr of [-.025,0,.025]){const r=evalOne(l,Object.assign({},s.c,{dt:s.c.dt+dt,db:s.c.db+db,dr:s.c.dr+dr}),true);if(r)found.push(r)}await tick()}
+    if(want!==null&&found.length)break;
+  }
+  liveCal=old.cal;cfg.wr=old.wr;cfg.th=old.th;
+  if(!found.length)return null;
+  /* prefer the reading that most candidates agree on */
+  const votes={};found.forEach(r=>votes[r.str]=(votes[r.str]||0)+r.score);
+  const str=Object.keys(votes).sort((a,b)=>votes[b]-votes[a])[0];
+  return found.filter(r=>r.str===str).sort((a,b)=>b.score-a.score)[0];
+}
+async function runAuto(box){
+  const known=$("known").value.trim().replace(/[０-９．－]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248));
+  if(known!==""&&!/^-?\d{1,4}(\.\d{1,3})?$/.test(known)){say("今の表示値は、整数4桁・小数3桁までの数字で入力してください。",true);return}
+  const before={nInt:cfg.nInt,nDec:cfg.nDec,sign:cfg.sign};
+  busy=true;snap=fctx.getImageData(0,0,frame.width,frame.height).data;say("自動で合わせています…（数秒かかります。タブレットを動かさないでください）");await tick();
+  let r=null;
+  try{
+    if(known!==""){const [i,d=""]=known.replace("-","").split(".");cfg.nDec=d.length;cfg.nInt=Math.max(cfg.nInt,i.length);if(known[0]==="-")cfg.sign=true;
+      r=await autoFit(box,known);
+      if(!r&&cfg.nInt!==i.length){cfg.nInt=i.length;r=await autoFit(box,known)}}
+    else r=await autoFit(box,"");
+  }finally{busy=false;snap=null;quick=null}
+  if(!r){Object.assign(cfg,before);syncCfg();resetReading();say("合わせられませんでした。数字を大きく映し、液晶の枠が入らないように数字の少し外側を囲んでください。今の表示値を入力すると成功しやすくなります。",true);return}
+  liveCal=r.q;cfg.wr=r.c.wr;cfg.th=r.c.th;store.set("cal2",liveCal);changed();
+  say(known!==""?`合わせました（${r.str}）。整数${cfg.nInt}桁・小数${cfg.nDec}桁です。値が変わっても正しく読めるか確認してください。`:`「${r.str}」と読めました。実際の表示と同じか確認してください。違う場合は今の表示値を入力して、もう一度合わせてください。`);
+}
+const HOW="数字の左上から右下まで、指でなぞって枠で囲んでください";
+function startCal(auto){
+  autoMode=auto===true;if(busy)return;
+  if(src==="demo"){say("デモは範囲指定済みです。カメラか画像に切り替えて指定してください。");return}
+  stopRec();calPts=[];liveCal=[];boxStart=null;resetReading();say(autoMode?"数字のまわりを、少し余裕をもって大まかに指でなぞって囲んでください（液晶の枠は入れない）":HOW);
+}
+$("calBtn").onclick=()=>startCal(false);$("autoBtn").onclick=()=>startCal(true);
 const pos=e=>{const r=view.getBoundingClientRect(),c=v=>Math.max(0,Math.min(1,v));return{x:c((e.clientX-r.left)/r.width),y:c((e.clientY-r.top)/r.height)}};
 const boxOf=(a,b)=>{const x0=Math.min(a.x,b.x),x1=Math.max(a.x,b.x),y0=Math.min(a.y,b.y),y1=Math.max(a.y,b.y);return[{x:x0,y:y0},{x:x1,y:y0},{x:x1,y:y1},{x:x0,y:y1}]};
 /* corners must stay a convex clockwise shape that is not flattened */
@@ -352,6 +450,7 @@ view.addEventListener("pointermove",e=>{
 });
 view.addEventListener("pointerup",e=>{
   if(boxStart){const q=boxOf(boxStart,pos(e));boxStart=null;
+    if(autoMode){const r=view.getBoundingClientRect();if((q[1].x-q[0].x)*r.width<40||(q[2].y-q[0].y)*r.height<20){calPts=[];say("指を離さずに、数字のまわりを斜めになぞってください。",true);return}calPts=null;runAuto(q);return}
     if(!goodQuad(q)){calPts=[];say("枠の高さが足りないか、小さすぎます。"+HOW+"。",true);return}
     liveCal=q;calPts=null;store.set("cal2",q);resetReading();say("範囲を指定しました。四隅の丸をドラッグして、数字の外側ぎりぎりに合わせてください。");return}
   if(drag>=0){drag=-1;store.set("cal2",liveCal)}
@@ -378,7 +477,7 @@ $("srcCam").onclick=async()=>{
     const tr=s.getVideoTracks()[0],z=tr.getCapabilities?.().zoom;
     if(z){const el=$("zoom");el.min=z.min;el.max=z.max;el.step=z.step||.1;el.value=tr.getSettings().zoom||z.min;$("zoomWrap").hidden=false;
       el.oninput=()=>{history=[];tr.applyConstraints({advanced:[{zoom:+el.value}]}).catch(()=>{})}}
-    if(liveCal.length!==4)startCal();
+    if(liveCal.length!==4)startCal(true);
   }catch(e){stopCamera();say(`カメラを起動できませんでした（${e.name}）。ブラウザのカメラ許可を確認してください。`,true)}
 };
 $("stopCamBtn").onclick=()=>{stopRec();stopCamera();setSrc("off");frame.width=960;frame.height=540};
@@ -468,13 +567,13 @@ $("csvBtn").onclick=()=>{
 $("clearBtn").onclick=()=>{if(log.length&&confirm(`ログ${log.length}件を消去しますか？`)){log=[];store.set("log",log);stats();table();plot()}};
 
 /* ---------- loops ---------- */
-setInterval(()=>{if(!document.hidden&&src!=="off"&&drag<0&&!calPts)sampleOnce()},200);
+setInterval(()=>{if(!document.hidden&&src!=="off"&&drag<0&&!calPts&&!busy)sampleOnce()},200);
 setInterval(()=>{
   if(!running)return;const now=Date.now();
   if(now>=nextAt){record();const iv=cfg.intv*+cfg.intvUnit*1000;nextAt+=iv;if(nextAt<=now)nextAt=now+iv}
   $("next").textContent=`次回記録：あと${Math.max(0,Math.ceil((nextAt-now)/1000))}秒`;
 },200);
-(function loop(){if(src==="off"){vctx.clearRect(0,0,view.width,view.height)}else{if(src!=="demo")grab();else if(!frame.width||!demoQuad)drawDemo();drawView()}requestAnimationFrame(loop)})();
+(function loop(){if(src==="off"){vctx.clearRect(0,0,view.width,view.height)}else{if(src!=="demo"){if(!busy)grab()}else if(!frame.width||!demoQuad)drawDemo();drawView()}requestAnimationFrame(loop)})();
 syncCfg();stats();table();setTimeout(plot,50);
 </script>
 </body>
